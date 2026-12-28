@@ -53,13 +53,13 @@ elif [ -b /dev/nvme0n1 ]; then
   NVME_STATUS="/dev/nvme0n1 detected (unmounted)"
 fi
 
-# Apply verified Vega 56 Airboost tune (COMPUTE, max power 247W, 65% fan, P6 1580@1075mV, P7 1660@1125mV, HBM2 940@950mV)
+# Apply verified Vega 56 Airboost tune (COMPUTE, max power 247W, auto fan curve (22-80%), P6 1580@1075mV, P7 1660@1125mV, HBM2 940@950mV)
 GPU_STATUS="no amdgpu card0 detected"
 CARD=/sys/class/drm/card0/device
 if [ -d "$CARD" ]; then
   tune-vega compute >/dev/null 2>&1 || true
   tune-vega max-power >/dev/null 2>&1 || true
-  tune-vega fan 65 >/dev/null 2>&1 || true
+  setsid /bin/vega-fan-daemon </dev/null >/dev/null 2>&1 &
   if [ -f "$CARD/pp_od_clk_voltage" ]; then
     echo "s 6 1580 1075" > "$CARD/pp_od_clk_voltage" 2>/dev/null || true
     echo "s 7 1660 1125" > "$CARD/pp_od_clk_voltage" 2>/dev/null || true
@@ -68,7 +68,7 @@ if [ -d "$CARD" ]; then
     echo "6 7"           > "$CARD/pp_dpm_sclk" 2>/dev/null || true
     echo "3"             > "$CARD/pp_dpm_mclk" 2>/dev/null || true
   fi
-  GPU_STATUS="amdgpu tuned (P7 1660MHz@1125mV, HBM2 940MHz, 247W COMPUTE, 65% fan)"
+  GPU_STATUS="amdgpu tuned (P7 1660MHz@1125mV, HBM2 940MHz, 247W COMPUTE, auto fan curve (22-80%))"
 fi
 
 # Start Telnet root shell (LAN only)

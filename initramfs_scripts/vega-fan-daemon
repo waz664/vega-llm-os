@@ -1,0 +1,50 @@
+#!/bin/sh
+CARD=/sys/class/drm/card0/device
+HWMON=$(ls -d "$CARD"/hwmon/hwmon* 2>/dev/null | head -n 1)
+[ -n "$HWMON" ] && [ -f "$HWMON/pwm1" ] || exit 0
+
+echo 1 > "$HWMON/pwm1_enable" 2>/dev/null || true
+
+CUR_PCT=0
+COOL_TICKS=0
+
+while true; do
+  MAX_C=0
+  for tf in "$HWMON"/temp*_input; do
+    [ -f "$tf" ] || continue
+    v=$(cat "$tf" 2>/dev/null || echo 0)
+    c=$((v / 1000))
+    [ "$c" -gt "$MAX_C" ] && MAX_C=$c
+  done
+
+  if [ "$MAX_C" -ge 75 ]; then
+    TGT=80
+  elif [ "$MAX_C" -ge 65 ]; then
+    TGT=65
+  elif [ "$MAX_C" -ge 55 ]; then
+    TGT=50
+  elif [ "$MAX_C" -ge 45 ]; then
+    TGT=35
+  else
+    TGT=22
+  fi
+
+  if [ "$TGT" -gt "$CUR_PCT" ] || [ "$CUR_PCT" -eq 0 ]; then
+    CUR_PCT=$TGT
+    COOL_TICKS=0
+    PWM=$(( (CUR_PCT * 255) / 100 ))
+    echo "$PWM" > "$HWMON/pwm1" 2>/dev/null || true
+  elif [ "$TGT" -lt "$CUR_PCT" ]; then
+    COOL_TICKS=$((COOL_TICKS + 1))
+    if [ "$COOL_TICKS" -ge 3 ]; then
+      CUR_PCT=$TGT
+      COOL_TICKS=0
+      PWM=$(( (CUR_PCT * 255) / 100 ))
+      echo "$PWM" > "$HWMON/pwm1" 2>/dev/null || true
+    fi
+  else
+    COOL_TICKS=0
+  fi
+
+  sleep 2
+done

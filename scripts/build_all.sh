@@ -57,9 +57,10 @@ done
 # Custom scripts from this repo
 cp "$REPO_DIR/initramfs_scripts/init" "$ROOT/init"
 cp "$REPO_DIR/initramfs_scripts/tune-vega" "$ROOT/bin/tune-vega"
+cp "$REPO_DIR/initramfs_scripts/vega-fan-daemon" "$ROOT/bin/vega-fan-daemon"
 cp "$REPO_DIR/initramfs_scripts/start-llama" "$ROOT/bin/start-llama"
 cp "$REPO_DIR/initramfs_scripts/lspci" "$ROOT/bin/lspci"
-chmod 755 "$ROOT/init" "$ROOT/bin/tune-vega" "$ROOT/bin/start-llama" "$ROOT/bin/lspci"
+chmod 755 "$ROOT/init" "$ROOT/bin/tune-vega" "$ROOT/bin/vega-fan-daemon" "$ROOT/bin/start-llama" "$ROOT/bin/lspci"
 
 cat > "$ROOT/etc/passwd" << 'EOF'
 root:x:0:0:root:/root:/bin/sh
