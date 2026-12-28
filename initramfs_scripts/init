@@ -1,9 +1,9 @@
 #!/bin/sh
-export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export PATH=/models/opt/dual/bin:/bin:/sbin:/usr/bin:/usr/sbin
 export HOME=/root
 export TERM=linux
 export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/radeon_icd.json
-export LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu
+export LD_LIBRARY_PATH=/models/opt/dual/lib:/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu
 
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
@@ -14,7 +14,34 @@ mount -t tmpfs tmpfs /dev/shm
 mount -t tmpfs tmpfs /run
 mount -t tmpfs tmpfs /tmp
 
-hostname vega-llm
+# Load baked-in defaults first
+[ -f /etc/appliance.conf ] && . /etc/appliance.conf
+
+# Auto-mount EFI and Models partitions early so runtime config overrides take effect
+NVME_STATUS="none"
+EFI_DEV="${EFI_DEV:-/dev/nvme0n1p1}"
+MODELS_DEV="${MODELS_DEV:-/dev/nvme0n1p2}"
+if [ -b "$EFI_DEV" ]; then
+  mount "$EFI_DEV" /boot/efi 2>/dev/null || true
+fi
+if [ -b "$MODELS_DEV" ] && mount -o noatime,nodiratime "$MODELS_DEV" /models 2>/dev/null; then
+  if [ "${NVME_NGRAM_TUNE:-1}" = "1" ]; then
+    BLK=$(basename "$MODELS_DEV" | sed 's/p[0-9]*$//; s/[0-9]*$//')
+    echo 0 > "/sys/block/$BLK/queue/read_ahead_kb" 2>/dev/null || true
+    echo 2 > "/sys/block/$BLK/queue/nomerges" 2>/dev/null || true
+  fi
+  NVME_STATUS="$MODELS_DEV -> /models (EFI: /boot/efi)"
+elif [ -b /dev/nvme0n1 ]; then
+  NVME_STATUS="/dev/nvme0n1 detected (unmounted)"
+fi
+
+# Runtime overrides (no kernel rebuild needed!)
+[ -f /boot/efi/appliance.conf ] && . /boot/efi/appliance.conf
+[ -f /models/appliance.conf ]   && . /models/appliance.conf
+
+HOSTNAME="${HOSTNAME:-vega-llm}"
+hostname "$HOSTNAME"
+echo "nameserver ${NET_DNS:-192.168.128.1}" > /etc/resolv.conf
 
 ip link set lo up
 ip addr add 127.0.0.1/8 dev lo 2>/dev/null || true
@@ -33,55 +60,60 @@ done
 
 if [ -n "$NIC" ]; then
   ip link set "$NIC" up
-  ip addr add 192.168.128.8/24 dev "$NIC"
-  ip route add default via 192.168.128.1 dev "$NIC"
-  NET_STATUS="$NIC UP -> 192.168.128.8/24 gw 192.168.128.1 dns 192.168.128.1"
+  ip addr add "${NET_IP:-192.168.128.8/24}" dev "$NIC"
+  ip route add default via "${NET_GW:-192.168.128.1}" dev "$NIC"
+  NET_STATUS="$NIC UP -> ${NET_IP:-192.168.128.8/24} gw ${NET_GW:-192.168.128.1}"
 else
   NET_STATUS="NO ETHERNET INTERFACE DETECTED"
 fi
 
-# Auto-mount NVMe EFI (/boot/efi) and Models (/models) + random 4 KB n-gram queue tuning
-NVME_STATUS="none"
-if [ -b /dev/nvme0n1p1 ]; then
-  mount /dev/nvme0n1p1 /boot/efi 2>/dev/null || true
-fi
-if [ -b /dev/nvme0n1p2 ] && mount -o noatime,nodiratime /dev/nvme0n1p2 /models 2>/dev/null; then
-  echo 0 > /sys/block/nvme0n1/queue/read_ahead_kb 2>/dev/null || true
-  echo 2 > /sys/block/nvme0n1/queue/nomerges 2>/dev/null || true
-  NVME_STATUS="/dev/nvme0n1p2 -> /models (EFI: /boot/efi, 4KB n-gram tuned)"
-elif [ -b /dev/nvme0n1 ]; then
-  NVME_STATUS="/dev/nvme0n1 detected (unmounted)"
-fi
-
-# Apply verified Vega 56 Airboost tune (COMPUTE, max power 247W, auto fan curve (22-80%), P6 1580@1075mV, P7 1660@1125mV, HBM2 940@950mV)
-GPU_STATUS="no amdgpu card0 detected"
+# Apply AMD Vega 56 OverDrive tuning + dynamic quiet fan daemon (only if Vega 10 1002:687f is present)
+GPU_STATUS="none"
 CARD=/sys/class/drm/card0/device
 if [ -d "$CARD" ]; then
-  tune-vega compute >/dev/null 2>&1 || true
-  tune-vega max-power >/dev/null 2>&1 || true
-  setsid /bin/vega-fan-daemon </dev/null >/dev/null 2>&1 &
-  if [ -f "$CARD/pp_od_clk_voltage" ]; then
-    echo "s 6 1580 1075" > "$CARD/pp_od_clk_voltage" 2>/dev/null || true
-    echo "s 7 1660 1125" > "$CARD/pp_od_clk_voltage" 2>/dev/null || true
-    echo "m 3 940 950"   > "$CARD/pp_od_clk_voltage" 2>/dev/null || true
-    echo "c"             > "$CARD/pp_od_clk_voltage" 2>/dev/null || true
-    echo "6 7"           > "$CARD/pp_dpm_sclk" 2>/dev/null || true
-    echo "3"             > "$CARD/pp_dpm_mclk" 2>/dev/null || true
+  VEN=$(cat "$CARD/vendor" 2>/dev/null)
+  DEV=$(cat "$CARD/device" 2>/dev/null)
+  if [ "${AMD_GPU_TUNE:-auto}" = "vega56" ] || { [ "${AMD_GPU_TUNE:-auto}" = "auto" ] && [ "$VEN" = "0x1002" ] && [ "$DEV" = "0x687f" ]; }; then
+    tune-vega compute >/dev/null 2>&1 || true
+    tune-vega max-power >/dev/null 2>&1 || true
+    [ "${VEGA_FAN_DAEMON:-1}" = "1" ] && setsid /bin/vega-fan-daemon </dev/null >/dev/null 2>&1 &
+    if [ -f "$CARD/pp_od_clk_voltage" ]; then
+      echo "s 6 ${VEGA_SCLK_P6:-1580 1075}" > "$CARD/pp_od_clk_voltage" 2>/dev/null || true
+      echo "s 7 ${VEGA_SCLK_P7:-1660 1125}" > "$CARD/pp_od_clk_voltage" 2>/dev/null || true
+      echo "m 3 ${VEGA_MCLK_P3:-940 950}"   > "$CARD/pp_od_clk_voltage" 2>/dev/null || true
+      echo "c"                              > "$CARD/pp_od_clk_voltage" 2>/dev/null || true
+      echo "6 7"                            > "$CARD/pp_dpm_sclk" 2>/dev/null || true
+      echo "3"                              > "$CARD/pp_dpm_mclk" 2>/dev/null || true
+    fi
+    GPU_STATUS="Vega 56 tuned (P7 ${VEGA_SCLK_P7:-1660 1125}, HBM2 ${VEGA_MCLK_P3:-940 950}, 247W COMPUTE)"
+  else
+    GPU_STATUS="DRM GPU detected ($VEN:$DEV, stock clocks)"
   fi
-  GPU_STATUS="amdgpu tuned (P7 1660MHz@1125mV, HBM2 940MHz, 247W COMPUTE, auto fan curve (22-80%))"
+fi
+
+# Auto-load open-source Rust nvidia_rs.ko if enabled and any NVIDIA GPU is on PCIe
+NV_STATUS="none"
+if [ "${NVIDIA_DRIVER:-auto}" != "none" ] && [ -x /bin/load-nvidia ]; then
+  if /bin/load-nvidia >/tmp/nvidia-load.log 2>&1; then
+    if lsmod 2>/dev/null | grep -q nvidia_rs; then
+      NV_STATUS="nvidia_rs.ko loaded (open-source Rust P0 + Boost 3.0)"
+    fi
+  fi
 fi
 
 # Start Telnet root shell (LAN only)
-telnetd -l /bin/sh -p 23
-
-# Auto-start Qwen4-35B-A3B QUASAR Q2_K_XL on boot
-LLAMA_STATUS="model not found"
-DEFAULT_MODEL=/models/qwen4-quasar-q2kxl/Qwen4-35B-A3B-QUASAR-Q2_K_XL-00001-of-00002.gguf
-if [ -f "$DEFAULT_MODEL" ]; then
-  setsid /bin/start-llama "$DEFAULT_MODEL" </dev/null >/dev/null 2>&1 &
-  LLAMA_STATUS="Qwen4-35B-A3B Q2_K_XL (56.4B, 128K f16 KV, -ncmoe 30) -> :8080"
+if [ "${ENABLE_TELNET:-1}" = "1" ]; then
+  telnetd -l /bin/sh -p "${TELNET_PORT:-23}"
 fi
 
+# Auto-start llama-server
+LLAMA_STATUS="disabled"
+if [ "${LLAMA_AUTOSTART:-1}" = "1" ]; then
+  setsid /bin/start-llama </dev/null >/dev/null 2>&1 &
+  LLAMA_STATUS="starting (${LLAMA_PROFILE:-auto}) -> :${LLAMA_PORT:-8080}"
+fi
+
+IP_ONLY="${NET_IP%%/*}"
 clear 2>/dev/null || true
 echo "================================================================"
 echo "  VEGA-LLM Minimal x86_64 UEFI OS  ($(uname -r))"
@@ -90,9 +122,10 @@ echo "  CPU:     $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2-)"
 echo "  Threads: $(nproc)   |  RAM: $(awk '/MemTotal/{printf "%.1f GiB", $2/1048576}' /proc/meminfo)"
 echo "  Network: $NET_STATUS"
 echo "  NVMe:    $NVME_STATUS"
-echo "  GPU:     $GPU_STATUS"
+echo "  AMD GPU: $GPU_STATUS"
+echo "  NV GPU:  $NV_STATUS"
 echo "  LLM:     $LLAMA_STATUS"
-echo "  Remote:  telnet 192.168.128.8 (port 23) | http://192.168.128.8:8080"
+echo "  Remote:  telnet ${IP_ONLY:-192.168.128.8} (${TELNET_PORT:-23}) | http://${IP_ONLY:-192.168.128.8}:${LLAMA_PORT:-8080}"
 echo "================================================================"
 echo ""
 

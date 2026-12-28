@@ -1,0 +1,55 @@
+#!/bin/sh
+# Auto-detect any NVIDIA GPU on PCIe, load open-source Rust nvidia_rs.ko, and bind /dev nodes.
+[ -f /etc/appliance.conf ]      && . /etc/appliance.conf
+[ -f /boot/efi/appliance.conf ] && . /boot/efi/appliance.conf
+[ -f /models/appliance.conf ]   && . /models/appliance.conf
+
+KVER=$(uname -r)
+MOD="/lib/modules/$KVER/nvidia_rs.ko"
+[ -f "$MOD" ] || { echo "nvidia_rs.ko not present in initramfs ($MOD); skipping."; exit 0; }
+
+NV_SLOTS=""
+for dev in /sys/bus/pci/devices/*; do
+  [ -d "$dev" ] || continue
+  ven=$(cat "$dev/vendor" 2>/dev/null)
+  cls=$(cat "$dev/class" 2>/dev/null)
+  case "$ven:$cls" in
+    0x10de:0x0300*|0x10de:0x0302*)
+      slot=$(basename "$dev")
+      NV_SLOTS="${NV_SLOTS:+$NV_SLOTS,}$slot"
+      ;;
+  esac
+done
+
+if [ -z "$NV_SLOTS" ]; then
+  echo "No NVIDIA GPU detected on PCIe bus."
+  exit 0
+fi
+
+DEFAULT_PARAMS="runtime_engines=1 pascal_cold_post_unverified=1 gp107_pmu_runtime_clock_control=1 gp10x_mclk_p0=3 gp10x_boost3=1 gp10x_fan_pmu=1"
+PARAMS="${NVIDIA_RS_PARAMS:-$DEFAULT_PARAMS}"
+
+echo "Loading open-source Rust nvidia_rs.ko for: $NV_SLOTS"
+# shellcheck disable=SC2086
+insmod "$MOD" $PARAMS "$@" || exit 1
+
+sleep 1
+
+if [ -c /dev/nvidia-rs-rmapi-ctl ] && [ -c /dev/nvidia-rs-rmapi-gpu0 ]; then
+  rm -f /dev/nvidiactl /dev/nvidia0 /dev/nvidia-uvm
+  touch /dev/nvidiactl /dev/nvidia0
+  mount --bind /dev/nvidia-rs-rmapi-ctl  /dev/nvidiactl
+  mount --bind /dev/nvidia-rs-rmapi-gpu0 /dev/nvidia0
+  if [ -c /dev/nvidia-rs-uvm ]; then
+    touch /dev/nvidia-uvm
+    mount --bind /dev/nvidia-rs-uvm /dev/nvidia-uvm
+  fi
+  mkdir -p /dev/char
+  ln -sf /dev/nvidiactl /dev/char/195:255
+  ln -sf /dev/nvidia0   /dev/char/195:0
+  if [ -f /proc/driver/nvidia/params ]; then
+    sed 's/ModifyDeviceFiles: 1/ModifyDeviceFiles: 0/' /proc/driver/nvidia/params > /tmp/nv_params
+    mount --bind /tmp/nv_params /proc/driver/nvidia/params
+  fi
+  echo "NVIDIA /dev/nvidiactl, /dev/nvidia0, /dev/nvidia-uvm bound cleanly."
+fi

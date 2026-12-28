@@ -1,50 +1,57 @@
-# Vega-LLM OS — Single-File Bare-Metal Linux 7.4 UEFI LLM Appliance
+# Vega-LLM OS — Modular Single-File Bare-Metal Linux 7.4 UEFI LLM Appliance
 
-A minimal, monolithic, **single-file (`BOOTX64.EFI`)** x86_64 UEFI Linux 7.4 operating system built from source to squeeze maximum LLM inference performance out of older AMD HBM2 GPUs (tested on an **AMD Radeon RX Vega 56 Airboost 8 GB**) paired with DDR4 RAM and an M.2 NVMe SSD.
+A minimal, **single-file (`BOOTX64.EFI`)** x86_64 UEFI Linux 7.4 operating system built from source to squeeze maximum LLM inference performance out of older **AMD HBM2 GPUs**, **NVIDIA Pascal/Volta GPUs** (via the **open-source Rust [`nvdriver`](https://github.com/nvdriver/nvdriver)** kernel module — zero proprietary NVIDIA kernel driver!), or **both simultaneously in a heterogeneous CUDA + Vulkan VRAM pool**.
 
-- **Zero kernel modules (`CONFIG_MODULES=n`):** `amdgpu`, Display Core, HSA/KFD, `r8169` Ethernet, NVMe, USB HID, and `amd_pstate` are all compiled directly into the kernel.
-- **Zero external firmware files:** All 16 `amdgpu/vega10_*.bin` and `rtl_nic/rtl8168*.fw` blobs are embedded straight inside the kernel binary (`CONFIG_EXTRA_FIRMWARE`).
-- **Zero desktop / systemd / GRUB bloat:** UEFI boots `\EFI\BOOT\BOOTX64.EFI` directly (~122 MB LZ4-compressed, including BusyBox, headless Mesa RADV Vulkan, and `llama.cpp`). The entire OS uses only **~28 MiB of VRAM** and **~400 MiB of RAM**, leaving **8,160 / 8,176 MiB VRAM** and **>15 GiB DDR4** free for models and KV cache.
-- **Hardware OverDrive unlocked out of the box:** `amdgpu.ppfeaturemask=0xffffffff` is baked into `CONFIG_CMDLINE`, giving full `/sys` control over HBM2 clocks, core P6/P7 undervolting, `COMPUTE` power profile, power cap, and blower fan speed.
+- **Zero desktop / systemd / GRUB bloat:** UEFI boots `\EFI\BOOT\BOOTX64.EFI` directly (LZ4-compressed, including BusyBox, headless Mesa RADV Vulkan, `llama.cpp`, and optional open-source `nvidia_rs.ko`).
+- **Modular & config-driven (no rebuild required to swap GPUs, models, or network):** All hardware, network, GPU driver, and `llama-server` settings are driven by `appliance.conf` with a 3-tier override cascade:
+  1. `/etc/appliance.conf` (baked defaults inside `BOOTX64.EFI`)
+  2. `/boot/efi/appliance.conf` (FAT32 EFI partition — editable directly from Windows/Linux/macOS)
+  3. `/models/appliance.conf` (NVMe `ext4` partition — highest priority)
+- **Hardware auto-detection (`LLAMA_PROFILE=auto`):** Automatically detects whether you booted with **Dual CUDA + Vulkan**, **AMD Vulkan only**, or **NVIDIA CUDA only** and selects the matching tensor split, MoE offload, and KV cache settings.
+- **Hardware tuning built in:**
+  - **AMD Vega 56:** `amdgpu.ppfeaturemask=0xffffffff` unlocked in `CONFIG_CMDLINE`, OverDrive P6/P7 undervolt + 940 MHz HBM2 + 247W `COMPUTE` profile + quiet dynamic blower fan daemon (`22%` idle → `80%` load).
+  - **NVIDIA TITAN Xp (`10de:1b02`):** Open-source Rust `nvidia_rs.ko` (PR `#2180` + [`patches/nvdriver-titan-xp-0x1b02.patch`](patches/nvdriver-titan-xp-0x1b02.patch)) with full **P0 GDDR5X (`5,508 MHz` / 11 Gbps)**, **Boost 3.0 (`1,911 MHz`)**, INA3221 power telemetry, and automatic **P0 ↔ P8 (`20 W` idle)** clock scaling.
+  - **NVMe N-gram/Engram tuning:** `read_ahead_kb=0` and `nomerges=2` for 4 KB random lookups on multi-billion-parameter Engram tables.
 
 ---
 
-## Tested Hardware
+## Reference Test Rig
 
 | Component | Spec |
 | :--- | :--- |
-| **Motherboard** | Gigabyte A520M S2H (Realtek 8118 GbE LAN / `r8169`) |
-| **CPU** | AMD Ryzen 7 3700X (8C/16T Zen 2, compiled with `-march=znver2`, `amd-pstate-epp` `performance`) |
+| **Motherboard** | Gigabyte A520M S2H (Realtek 8118 GbE LAN / `r8169`, Above 4G + Re-Size BAR ON) |
+| **CPU** | AMD Ryzen 7 3700X (8C/16T Zen 2, `-march=znver2`, `amd-pstate-epp` `performance`) |
 | **RAM** | 16 GB (2×8 GB) Dual-Channel DDR4-3200 |
-| **GPU** | AMD Radeon RX Vega 56 Airboost (8 GB HBM2, `gfx900`, `rebar: 1`) |
+| **GPU 0 (CUDA)** | NVIDIA TITAN Xp (12 GB GDDR5X, GP102 `10de:1b02`, open-source Rust `nvdriver`) |
+| **GPU 1 (Vulkan)** | AMD Radeon RX Vega 56 Airboost (8 GB HBM2, `gfx900`, built-in `amdgpu` + Mesa RADV) |
 | **Storage** | Samsung PM9A1 256 GB M.2 NVMe (`/boot/efi` 512 MB FAT32 + `/models` 233 GB `ext4`) |
 
 ---
 
-## Measured Benchmarks (Vega 56 Airboost on Linux 7.4 / 6.12 + Mesa 25.2 RADV)
+## Measured Benchmarks (Linux 7.4 Bare Metal)
 
-### 1. Fully In-VRAM: `NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf` (4.70 GiB, 7.52B / 4B active)
-*For comparison, an AMD BC-160 on Windows 11 scored ~1,000 tok/s prefill / ~40 tok/s generation on this model.*
+### 1. 20 GB Heterogeneous Dual-GPU (`CUDA0,Vulkan0`) vs. Single Vega 56 — **56.38B `QUASAR-QAT/Qwen4-35B-A3B`**
+*All 40 MoE layers fit **100% in combined 20 GB VRAM (`-ncmoe 0 -ts 11,8`)**, while the 10.73 GB (20.5B) Engram/n-gram lookup table stays in DDR4-3200 / NVMe.*
 
-| Vega 56 Profile | Core P7 | HBM2 P3 | Power / Mode | `pp512` (tok/s) | `tg128` (tok/s) | Temps (Edge/Junc/HBM) |
-| :--- | :--- | :--- | :--- | :---: | :---: | :---: |
-| Stock | 1590 MHz @ 1200 mV | 800 MHz | Auto | 1,521.9 | 55.57 | 52°C / 54°C / 54°C |
-| Tune #1 | 1630 MHz @ 1100 mV | 900 MHz | 247W / COMPUTE | 1,676.0 | 62.17 | 56°C / 60°C / 60°C |
-| **Tune #2 (baked)** | **1660 MHz @ 1125 mV** | **940 MHz** | **247W / COMPUTE (locked DPM)** | **1,694.3** | **64.47** | **48°C / 52°C / 55°C** |
+| Model (56.38B Total) | Vega 56 Solo (8 GB + DDR4) | **Titan Xp + Vega 56 (20 GB VRAM)** | Speedup |
+| :--- | :---: | :---: | :---: |
+| **`Qwen4-35B-A3B-QUASAR-Q2_K_XL`** (23.75 GiB) | `292.5` pp512 / `35.25` tg64 (`-ncmoe 30`) | **`785.9` pp512 / `44.46` tg64** (`-ncmoe 0`) | **2.69× prefill / 1.26× gen** |
+| **`Qwen4-35B-A3B-QUASAR-IQ3_S`** (26.17 GiB) | `122.7` pp512 / `29.50` tg64 (`-ncmoe 35`) | **`774.7` pp512 / `44.50` tg64** (`-ncmoe 0`) | **6.31× prefill / 1.51× gen** |
 
-> **Key finding:** Above 940 MHz HBM2 (tested 950–960 MHz), Vega 56 loosens its memory timing strap and drops to ~63.3 tok/s. Native `f16` KV cache beats `q8_0` KV by **+2.86 tok/s (+4.4%)** on Vega 10 thanks to native 2×-rate FP16.
+- **Live `llama-server` (`Q2_K_XL`, `256K` / `262,144` `q8_0` KV cache, 1 slot, `--agent`, `--webui`):** **`38.9 tok/s`** real-world generation with 100% of MoE weights in VRAM.
 
-### 2. Hybrid HBM2 + DDR4-3200: `Qwen3.5-35B-A3B-UD-IQ4_XS.gguf` (16.28 GiB, 34.66B / 3B active)
-- **Sweet spot:** `-ngl 99 -ncmoe 30 -t 8 -fa 1` → **272.2 tok/s `pp512`** | **34.93 tok/s `tg64`** (`6,503 / 8,176 MiB` HBM2 VRAM with 32K context).
-- **Finding:** `-t 8` (1 thread per physical Zen 2 core) beats `-t 16` by **+5.4 tok/s** during decode by eliminating SMT cache contention.
+### 2. Single-GPU Dense Model: `NVIDIA-Nemotron-3.5-Bolt-E4B-UD-Q4_K_XL.gguf` (4.70 GiB)
+*For comparison, an AMD BC-160 on Windows 11 scored ~1,000 tok/s prefill / ~40 tok/s generation.*
 
-### 3. 3-Tier Hybrid (HBM2 + DDR4-3200 + NVMe N-gram Table): `QUASAR-QAT/Qwen4-35B-A3B` (`Q2_K_XL`, **56.38B total**)
-*Shard 1 (13.04 GB 35B MoE) split across 8 GB HBM2 + 16 GB DDR4; Shard 2 (10.73 GB 20.5B Engram/n-gram lookup table) `mmap`'d off the Samsung PM9A1 NVMe with `read_ahead_kb=0` and `nomerges=2`.*
+| GPU & Driver | Clocks | `pp512` (tok/s) | `tg128` (tok/s) |
+| :--- | :--- | :---: | :---: |
+| **AMD Vega 56** (stock, built-in `amdgpu` + RADV) | 1590 MHz / 800 MHz HBM2 | 1,521.9 | 55.57 |
+| **AMD Vega 56** (baked OverDrive tune) | 1660 MHz @ 1125 mV / 940 MHz HBM2 | **1,694.3** | **64.47** |
+| **NVIDIA TITAN Xp** (open-source `nvdriver`, P8 idle) | 607 MHz / 405 MHz GDDR5X | 532.6 | 6.57 |
+| **NVIDIA TITAN Xp** (open-source `nvdriver` + **P0/Boost 3.0 patch**) | **1,911 MHz / 5,508 MHz GDDR5X** | **1,501.4** | **41.65** |
 
-- **Raw `llama-bench` peak (`-ncmoe 23`, `-t 8`):** **408.3 tok/s `pp512`** | **39.39 tok/s `tg64`**
-- **Live `llama-server` with 128K (`131,072`) native `f16` KV (`-ncmoe 30`, `-t 8 -tb 16`, 1 slot):**
-  - `VRAM: 7,848 / 8,176 MiB` (zero weight spill to PCIe GTT)
-  - **~30.0 tok/s** warm real-world generation with live NVMe n-gram lookups, **~292 tok/s** `pp512`
+### 3. Single-GPU Hybrid (HBM2 + DDR4-3200): `Qwen3.5-35B-A3B-UD-IQ4_XS.gguf` (16.28 GiB)
+- **Vega 56 Solo (`-ncmoe 30 -t 8 -fa 1`):** `272.2 tok/s` `pp512` | `34.93 tok/s` `tg64` (`6,503 / 8,176 MiB` HBM2 VRAM).
 
 ---
 
@@ -52,25 +59,55 @@ A minimal, monolithic, **single-file (`BOOTX64.EFI`)** x86_64 UEFI Linux 7.4 ope
 
 ```text
 ├── config/
-│   ├── vega56.config          # Minimal kernel config fragment (allnoconfig base)
-│   ├── kernel.config          # Full resolved Linux 6.12.123 config
-│   └── kernel-7.4.config      # Full resolved Linux 7.4.0 config
+│   ├── appliance.conf                       # Default runtime config (baked into /etc/appliance.conf)
+│   ├── profiles/                            # Drop-in hardware profiles (copy to /boot/efi/appliance.conf)
+│   │   ├── dual-titan-xp-vega56-256k.conf   # 20 GB dual-GPU Qwen4 Q2_K_XL @ 256K context
+│   │   ├── dual-titan-xp-vega56-iq3s.conf   # 20 GB dual-GPU Qwen4 IQ3_S @ 128K context
+│   │   ├── vega56-solo.conf                 # 8 GB Vega 56 + DDR4 hybrid @ 128K f16 KV
+│   │   └── titan-xp-solo.conf               # 12 GB Titan Xp solo on open-source nvdriver
+│   ├── vega56.config                        # Minimal kernel config fragment (allnoconfig base)
+│   ├── kernel.config                        # Full resolved Linux 6.12.123 config
+│   └── kernel-7.4.config                    # Full resolved Linux 7.4.0 config (with CONFIG_MODULES=y)
+├── patches/
+│   └── nvdriver-titan-xp-0x1b02.patch       # Enables P0 GDDR5X + Boost 3.0 + PMU fan on Titan Xp (10de:1b02)
 ├── initramfs_scripts/
-│   ├── init                   # PID 1: network, NVMe mount/4KB tuning, Vega OverDrive, telnetd, llama-server
-│   ├── tune-vega              # Sysfs helper for Vega 56 clocks, voltage, power cap, fan, temps
-│   ├── start-llama            # llama-server launcher (128K f16 KV, 1 slot, --agent, --webui)
-│   └── lspci                  # Zero-dependency /sys/bus/pci inspector
+│   ├── init                                 # PID 1: config cascade, network, NVMe, AMD/NVIDIA bringup, llama-server
+│   ├── start-llama                          # Hardware-aware llama-server launcher (auto or custom profile)
+│   ├── load-nvidia                          # Auto-detects NVIDIA PCIe GPUs, loads nvidia_rs.ko & binds /dev nodes
+│   ├── tune-vega                            # Sysfs helper for Vega 56 clocks, voltage, power cap, fan, temps
+│   ├── vega-fan-daemon                      # Quiet dynamic Vega 56 blower fan curve (22% idle -> 80% load)
+│   └── lspci                                # Zero-dependency /sys/bus/pci inspector
 ├── scripts/
-│   ├── build_all.sh           # End-to-end builder (Linux 7.4 + firmware + llama.cpp + Mesa RADV -> BOOTX64.EFI)
-│   └── deploy_ota.ps1         # Over-the-air Ethernet updater (pushes BOOTX64.EFI to NVMe ESP + SHA-256 check)
-└── format_usb.ps1             # Windows Admin helper to format a FAT32 UEFI boot USB
+│   ├── build_all.sh                         # Modular builder (AMD Vulkan, NVIDIA CUDA/nvdriver, or both)
+│   └── deploy_ota.ps1                       # Over-the-air Ethernet updater (pushes BOOTX64.EFI + SHA-256 check)
+└── format_usb.ps1                           # Windows Admin helper to format a FAT32 UEFI boot USB
 ```
 
 ---
 
-## Step-by-Step: Build From Source (Ubuntu 24.04 or WSL2)
+## Runtime Configuration (No Rebuild Required!)
 
-### 1. Install build prerequisites
+Copy any profile from [`config/profiles/`](config/profiles/) (or write your own) to `/boot/efi/appliance.conf` (FAT32) or `/models/appliance.conf` (`ext4`) and reboot — or restart `llama-server` with `/bin/start-llama`.
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `HOSTNAME` | `vega-llm` | Appliance hostname |
+| `NET_IP` / `NET_GW` / `NET_DNS` | `192.168.128.8/24` / `.1` / `.1` | Static LAN networking |
+| `EFI_DEV` / `MODELS_DEV` | `/dev/nvme0n1p1` / `p2` | Partitions for `/boot/efi` and `/models` |
+| `AMD_GPU_TUNE` | `auto` | `auto` (tunes Vega 10 `1002:687f` only), `vega56`, or `none` |
+| `NVIDIA_DRIVER` | `auto` | `auto` (loads `nvidia_rs.ko` if NVIDIA GPU found) or `none` |
+| `LLAMA_PROFILE` | `auto` | `auto` (detects Dual/Vulkan/CUDA) or `custom` |
+| `LLAMA_MODEL` | `Qwen4-35B-A3B-Q2_K_XL` | Path to `.gguf` (auto-discovers first `.gguf` in `/models` if absent) |
+| `LLAMA_DEV` / `LLAMA_TS` | auto | Backend device list (e.g. `CUDA0,Vulkan0`) & tensor split (`11,8`) |
+| `LLAMA_CTX` / `LLAMA_KV_TYPE` | `262144` / `q8_0` (dual) | Context length and KV cache quant (`f16`, `q8_0`, `q4_0`) |
+| `LLAMA_NCMOE` | `0` (dual) / `30` (Vega solo) | MoE layers offloaded to CPU RAM (`0` = 100% VRAM) |
+| `LLAMA_EXTRA_ARGS` | *(empty)* | Any extra `llama-server` CLI flags |
+
+---
+
+## Building From Source (Ubuntu 24.04 or WSL2)
+
+### 1. Install prerequisites
 ```bash
 sudo apt-get update
 sudo apt-get install -y \
@@ -80,54 +117,42 @@ sudo apt-get install -y \
   mesa-vulkan-drivers libvulkan-dev glslc vulkan-tools
 ```
 
-### 2. Customize network / model (optional)
-Edit `initramfs_scripts/init` and `initramfs_scripts/start-llama` before building if you want a different static IP (default: `192.168.128.8/24`, gw/DNS `192.168.128.1`) or default model path.
+### 2. Choose your build options
+`scripts/build_all.sh` is parameterized via environment variables:
 
-### 3. Build `BOOTX64.EFI`
 ```bash
+# Example A: Default AMD Vega 56 / MI25 Vulkan appliance
 ./scripts/build_all.sh
-# For non-Zen2 CPUs (e.g. Intel or older AMD):
-# CPU_MARCH=x86-64-v2 ./scripts/build_all.sh
+
+# Example B: Generic Intel/AMD CPU + multiple AMD GPU families (Vega 10, MI50, BC-160, W6800)
+CPU_MARCH=x86-64-v2 AMD_FW_FAMILIES="vega10 vega20 navi12 sienna_cichlid" ./scripts/build_all.sh
+
+# Example C: Full 20 GB Heterogeneous Dual-GPU (AMD Vulkan + NVIDIA CUDA + open-source Rust nvdriver)
+GPU_BACKENDS=both CUDA_ARCHS="60;61" ENABLE_NVDRIVER=1 ./scripts/build_all.sh
+
+# Example D: Bake a specific default profile into BOOTX64.EFI
+APPLIANCE_CONF=config/profiles/vega56-solo.conf ./scripts/build_all.sh
 ```
-This outputs a single self-contained `EFI/BOOT/BOOTX64.EFI` (~122 MB).
+
+> **Note on NVIDIA userspace:** When `ENABLE_NVDRIVER=1`, `build_all.sh` builds `nvidia_rs.ko` from `nvdriver` PR `#2180` with [`patches/nvdriver-titan-xp-0x1b02.patch`](patches/nvdriver-titan-xp-0x1b02.patch) applied. You will also need the matching `580.178.04` CUDA userspace libraries (`libcuda.so`, `libnvidia-ptxjitcompiler.so`, `libnvidia-ml.so`, `nvidia-smi`) and pre-GSP firmware packs (`gp10x.fw`, `gp107-acr.fw`, `gp107-pmu.fw`) staged in the initramfs (see `nvdriver`'s `extract_gv100_firmware.py --family all`).
 
 ---
 
 ## Deploying & Booting on Bare Metal
 
 ### Recommended BIOS Settings
-- **Secure Boot:** Disabled
-- **CSM Support:** Disabled (UEFI-only boot)
-- **Above 4G Decoding:** Enabled
-- **Re-Size BAR Support:** Enabled (`rebar: 1` maps the full 8 GB HBM2 BAR!)
-- **X.M.P. / D.O.C.P.:** Enabled (DDR4-3200)
-- **CPPC & CPPC Preferred Cores:** Enabled (feeds hints to `amd-pstate-epp`)
+- **Secure Boot:** Disabled | **CSM Support:** Disabled (UEFI-only)
+- **Above 4G Decoding:** Enabled | **Re-Size BAR Support:** Enabled
+- **X.M.P. / D.O.C.P.:** Enabled | **CPPC & Preferred Cores:** Enabled
 
-### First Boot (USB Stick)
-1. Format any USB drive as **FAT32**.
-2. Copy `EFI/BOOT/BOOTX64.EFI` onto the USB drive at `\EFI\BOOT\BOOTX64.EFI` (literally the only file needed).
-3. Boot from the USB drive's UEFI entry (`F12`).
-4. Connect over your LAN:
+### Booting & Over-The-Air (OTA) Updates
+1. Format a USB drive as **FAT32** and copy `EFI/BOOT/BOOTX64.EFI` to `\EFI\BOOT\BOOTX64.EFI`.
+2. For self-booting off an internal NVMe, create `/dev/nvme0n1p1` (512 MB FAT32 ESP) and `/dev/nvme0n1p2` (`ext4` for `/models`), copy `BOOTX64.EFI` to `/boot/efi/EFI/BOOT/BOOTX64.EFI`, and push future updates over Ethernet in ~2 seconds:
+   ```powershell
+   .\scripts\deploy_ota.ps1 -HostIp 192.168.128.8 -Reboot
+   ```
+3. Connect over your LAN:
    - **Web UI (Llama Chat + Agent):** `http://192.168.128.8:8080`
    - **Root Shell (LAN only, no auth):** `telnet 192.168.128.8` (port 23)
 
-### Making an Internal M.2 NVMe Self-Bootable
-Partition `/dev/nvme0n1` into:
-- `/dev/nvme0n1p1`: **512 MB FAT32** (type `ef`, EFI System Partition) → auto-mounts to `/boot/efi`
-- `/dev/nvme0n1p2`: **Remaining space `ext4`** → auto-mounts to `/models` (`noatime,nodiratime`)
-
-Copy `BOOTX64.EFI` to `/boot/efi/EFI/BOOT/BOOTX64.EFI`, unplug the USB stick, and set the NVMe as UEFI Boot #1. Future kernel updates can be pushed over Gigabit Ethernet in ~2 seconds with:
-```powershell
-.\scripts\deploy_ota.ps1 -HostIp 192.168.128.8 -Reboot
-```
-
----
-
-## Adapting for Other AMD HBM2 / RDNA GPUs
-Because `amdgpu` is built straight into the kernel, supporting other AMD GPUs only requires adding their firmware blobs to `CONFIG_EXTRA_FIRMWARE` in `scripts/build_all.sh`:
-- **AMD Instinct MI25 (16 GB HBM2):** Already supported out of the box (`vega10_*.bin`)!
-- **AMD Instinct MI50 (32 GB HBM2):** Add `amdgpu/vega20_*.bin`.
-- **AMD BC-160 (8 GB HBM2):** Add `amdgpu/navi12_*.bin`.
-- **AMD Radeon Pro W6800 (32 GB GDDR6):** Add `amdgpu/sienna_cichlid_*.bin`.
-
-> **Security Note:** This image starts an unauthenticated Telnet root shell on port 23 and runs `llama-server` with `--allow-unauthenticated-tools` for fast LAN experimentation. Do **not** expose it directly to the internet; add Dropbear SSH and an API key (`--api-key`) before deploying outside a trusted LAN.
+> **Security Note:** This image enables an unauthenticated Telnet root shell on port 23 and runs `llama-server` with `--allow-unauthenticated-tools` for fast LAN experimentation. Do **not** expose it directly to the internet; set `ENABLE_TELNET="0"`, `LLAMA_ENABLE_AGENT="0"`, and add `--api-key` in `appliance.conf` before deploying outside a trusted LAN.

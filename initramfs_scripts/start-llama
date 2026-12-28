@@ -1,38 +1,89 @@
 #!/bin/sh
-export PATH=/bin:/sbin:/usr/bin:/usr/sbin
-export LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu
+export PATH=/models/opt/dual/bin:/bin:/sbin:/usr/bin:/usr/sbin
+export LD_LIBRARY_PATH=/models/opt/dual/lib:/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu
 export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/radeon_icd.json
 
-MODEL="${1:-/models/qwen4-quasar-q2kxl/Qwen4-35B-A3B-QUASAR-Q2_K_XL-00001-of-00002.gguf}"
+# Load config cascade: baked defaults -> EFI partition -> NVMe /models partition
+[ -f /etc/appliance.conf ]      && . /etc/appliance.conf
+[ -f /boot/efi/appliance.conf ] && . /boot/efi/appliance.conf
+[ -f /models/appliance.conf ]   && . /models/appliance.conf
+
+# Optional CLI arg overrides LLAMA_MODEL
+MODEL="${1:-$LLAMA_MODEL}"
+if [ -z "$MODEL" ] || [ ! -f "$MODEL" ]; then
+  # Auto-discover first GGUF in /models if explicit path is absent
+  MODEL=$(find /models -maxdepth 2 -type f -name '*.gguf' 2>/dev/null | sort | head -n 1)
+fi
 [ -f "$MODEL" ] || { echo "Model not found: $MODEL"; exit 1; }
 
+# Detect which GPU backends are active
+HAS_CUDA=0
+HAS_VULKAN=0
+[ -c /dev/nvidia0 ] && [ -x /models/opt/dual/bin/llama-server ] && HAS_CUDA=1
+[ -d /sys/class/drm/card0/device ] && HAS_VULKAN=1
+
+# Resolve profile defaults when LLAMA_PROFILE=auto (any non-empty LLAMA_* var still overrides)
+if [ "${LLAMA_PROFILE:-auto}" = "auto" ]; then
+  if [ "$HAS_CUDA" = "1" ] && [ "$HAS_VULKAN" = "1" ]; then
+    # 20 GB Heterogeneous Dual-GPU (e.g. Titan Xp 12GB + Vega 56 8GB): 100% VRAM + 256K q8_0 KV
+    : "${LLAMA_DEV:=CUDA0,Vulkan0}"
+    : "${LLAMA_TS:=11,8}"
+    : "${LLAMA_NCMOE:=0}"
+    : "${LLAMA_CTX:=262144}"
+    : "${LLAMA_KV_TYPE:=q8_0}"
+    : "${LLAMA_CACHE_RAM:=2048}"
+  elif [ "$HAS_CUDA" = "1" ]; then
+    # Single NVIDIA GPU (e.g. Titan Xp 12GB)
+    : "${LLAMA_DEV:=CUDA0}"
+    : "${LLAMA_NCMOE:=0}"
+    : "${LLAMA_CTX:=131072}"
+    : "${LLAMA_KV_TYPE:=q8_0}"
+    : "${LLAMA_CACHE_RAM:=2048}"
+  else
+    # Single AMD GPU (e.g. Vega 56 8GB + DDR4 hybrid)
+    : "${LLAMA_DEV:=Vulkan0}"
+    : "${LLAMA_NCMOE:=30}"
+    : "${LLAMA_CTX:=131072}"
+    : "${LLAMA_KV_TYPE:=f16}"
+    : "${LLAMA_CACHE_RAM:=0}"
+  fi
+fi
+
 # Ensure NVMe queue tuned for random 4 KB n-gram lookups
-echo 0 > /sys/block/nvme0n1/queue/read_ahead_kb 2>/dev/null || true
-echo 2 > /sys/block/nvme0n1/queue/nomerges 2>/dev/null || true
+if [ "${NVME_NGRAM_TUNE:-1}" = "1" ] && [ -d /sys/block/nvme0n1/queue ]; then
+  echo 0 > /sys/block/nvme0n1/queue/read_ahead_kb 2>/dev/null || true
+  echo 2 > /sys/block/nvme0n1/queue/nomerges 2>/dev/null || true
+fi
 
 mkdir -p /models/prompt_cache /models/slots
 killall llama-server 2>/dev/null || true
 
-exec llama-server \
+# Build argument list cleanly
+set -- \
   -m "$MODEL" \
-  --host 0.0.0.0 --port 8080 \
-  -ngl 99 \
-  -ncmoe 30 \
-  -t 8 -tb 16 \
-  -c 131072 \
+  --host 0.0.0.0 --port "${LLAMA_PORT:-8080}" \
+  -ngl "${LLAMA_NGL:-99}" \
+  -t "${LLAMA_THREADS:-8}" -tb "${LLAMA_THREADS_BATCH:-16}" \
+  -c "${LLAMA_CTX:-131072}" \
   -np 1 \
   -fa on \
   --cache-prompt \
-  --cache-ram 0 \
+  --cache-ram "${LLAMA_CACHE_RAM:-0}" \
   --cache-disk /models/prompt_cache \
-  --context-shift \
   --webui \
-  --agent \
-  --allow-unauthenticated-tools \
-  --ui-mcp-proxy-allow-private-urls \
   --slots \
   --metrics \
   --props \
   --jinja \
-  --slot-save-path /models/slots \
-  > /tmp/llama-server.log 2>&1
+  --slot-save-path /models/slots
+
+[ -n "$LLAMA_DEV" ]     && set -- "$@" -dev "$LLAMA_DEV"
+[ -n "$LLAMA_TS" ]      && set -- "$@" -ts "$LLAMA_TS"
+[ -n "$LLAMA_NCMOE" ]   && set -- "$@" -ncmoe "$LLAMA_NCMOE"
+[ -n "$LLAMA_KV_TYPE" ] && set -- "$@" -ctk "$LLAMA_KV_TYPE" -ctv "$LLAMA_KV_TYPE"
+if [ "${LLAMA_ENABLE_AGENT:-1}" = "1" ]; then
+  set -- "$@" --agent --allow-unauthenticated-tools --ui-mcp-proxy-allow-private-urls
+fi
+
+# shellcheck disable=SC2086
+exec llama-server "$@" $LLAMA_EXTRA_ARGS > /tmp/llama-server.log 2>&1
