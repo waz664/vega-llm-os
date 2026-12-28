@@ -1,0 +1,10 @@
+#!/bin/sh
+for dev in /sys/bus/pci/devices/*; do
+  [ -d "$dev" ] || continue
+  slot=$(basename "$dev")
+  ven=$(cat "$dev/vendor" 2>/dev/null | sed 's/^0x//')
+  did=$(cat "$dev/device" 2>/dev/null | sed 's/^0x//')
+  cls=$(cat "$dev/class" 2>/dev/null | sed 's/^0x//')
+  drv=$([ -L "$dev/driver" ] && basename "$(readlink "$dev/driver")" || echo "none")
+  printf "%s  [%s]  %s:%s  driver=%s\n" "$slot" "$cls" "$ven" "$did" "$drv"
+done

@@ -1,0 +1,8 @@
+# Compiled EFI binaries (too large for git; build with scripts/build_all.sh or attach to a GitHub Release)
+EFI/BOOT/*.EFI
+EFI/BOOT/*.efi
+*.img
+*.fd
+*.tar.xz
+*.gguf
+mkfs.fat

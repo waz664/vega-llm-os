@@ -1,0 +1,95 @@
+#!/bin/sh
+CARD=/sys/class/drm/card0/device
+if [ ! -d "$CARD" ]; then
+  echo "No /sys/class/drm/card0/device found (amdgpu not bound or no GPU)."
+  exit 1
+fi
+HWMON=$(ls -d "$CARD"/hwmon/hwmon* 2>/dev/null | head -n 1)
+
+case "${1:-status}" in
+  status)
+    echo "=== Vega 56 Status ==="
+    echo "PCI: $(basename $(readlink -f $CARD))"
+    [ -f "$CARD/power_dpm_force_performance_level" ] && echo "DPM Level: $(cat $CARD/power_dpm_force_performance_level)"
+    if [ -n "$HWMON" ]; then
+      for t in "$HWMON"/temp*_input; do
+        [ -f "$t" ] || continue
+        lbl_f="${t%_input}_label"
+        lbl=$([ -f "$lbl_f" ] && cat "$lbl_f" || basename "$t")
+        val=$(cat "$t")
+        echo "Temp ($lbl): $((val / 1000)).$(((val % 1000) / 100)) C"
+      done
+      if [ -f "$HWMON/power1_average" ]; then
+        pavg=$(cat "$HWMON/power1_average")
+        pcap=$(cat "$HWMON/power1_cap" 2>/dev/null || echo 0)
+        pmax=$(cat "$HWMON/power1_cap_max" 2>/dev/null || echo 0)
+        echo "Power: $((pavg / 1000000))W  (cap: $((pcap / 1000000))W / max: $((pmax / 1000000))W)"
+      fi
+      [ -f "$HWMON/fan1_input" ] && echo "Fan: $(cat $HWMON/fan1_input) RPM (pwm1=$(cat $HWMON/pwm1 2>/dev/null)/255, mode=$(cat $HWMON/pwm1_enable 2>/dev/null))"
+    fi
+    echo "--- SCLK (Core) ---"
+    [ -f "$CARD/pp_dpm_sclk" ] && cat "$CARD/pp_dpm_sclk"
+    echo "--- MCLK (HBM2) ---"
+    [ -f "$CARD/pp_dpm_mclk" ] && cat "$CARD/pp_dpm_mclk"
+    echo "--- OverDrive Table (pp_od_clk_voltage) ---"
+    if [ -f "$CARD/pp_od_clk_voltage" ]; then
+      cat "$CARD/pp_od_clk_voltage"
+    else
+      echo "(not present — check amdgpu.ppfeaturemask)"
+    fi
+    ;;
+  compute)
+    echo manual > "$CARD/power_dpm_force_performance_level"
+    echo 5 > "$CARD/pp_power_profile_mode"
+    echo "Set DPM=manual and power profile=COMPUTE (5)."
+    ;;
+  max-power)
+    if [ -n "$HWMON" ] && [ -f "$HWMON/power1_cap_max" ]; then
+      MAX=$(cat "$HWMON/power1_cap_max")
+      echo "$MAX" > "$HWMON/power1_cap"
+      echo "Set power1_cap to $((MAX / 1000000))W."
+    else
+      echo "power1_cap_max not available."
+    fi
+    ;;
+  fan)
+    [ -n "$HWMON" ] || { echo "No hwmon found"; exit 1; }
+    if [ "$2" = "auto" ]; then
+      echo 2 > "$HWMON/pwm1_enable"
+      echo "Fan set to auto."
+    elif [ -n "$2" ]; then
+      PWM=$(( ($2 * 255) / 100 ))
+      [ "$PWM" -gt 255 ] && PWM=255
+      [ "$PWM" -lt 0 ] && PWM=0
+      echo 1 > "$HWMON/pwm1_enable"
+      echo "$PWM" > "$HWMON/pwm1"
+      echo "Fan set to ${2}% (pwm1=$PWM)."
+    else
+      echo "Usage: tune-vega fan <0-100|auto>"
+    fi
+    ;;
+  hbm)
+    # Usage: tune-vega hbm <MHz> <mV>  (sets HBM2 P3 state, then commit)
+    [ -n "$2" ] && [ -n "$3" ] || { echo "Usage: tune-vega hbm <MHz> <mV> (e.g. tune-vega hbm 900 950)"; exit 1; }
+    echo "m 3 $2 $3" > "$CARD/pp_od_clk_voltage"
+    echo "Staged HBM2 P3 = ${2}MHz @ ${3}mV. Run 'tune-vega commit' to apply."
+    ;;
+  p7)
+    # Usage: tune-vega p7 <MHz> <mV>  (sets Core P7 state, then commit)
+    [ -n "$2" ] && [ -n "$3" ] || { echo "Usage: tune-vega p7 <MHz> <mV> (e.g. tune-vega p7 1600 1075)"; exit 1; }
+    echo "s 7 $2 $3" > "$CARD/pp_od_clk_voltage"
+    echo "Staged Core P7 = ${2}MHz @ ${3}mV. Run 'tune-vega commit' to apply."
+    ;;
+  commit)
+    echo c > "$CARD/pp_od_clk_voltage"
+    echo "Committed OverDrive settings."
+    ;;
+  reset)
+    echo r > "$CARD/pp_od_clk_voltage"
+    echo auto > "$CARD/power_dpm_force_performance_level"
+    echo "Reset OverDrive and DPM to defaults."
+    ;;
+  *)
+    echo "Usage: tune-vega {status|compute|max-power|fan <0-100|auto>|hbm <MHz> <mV>|p7 <MHz> <mV>|commit|reset}"
+    ;;
+esac

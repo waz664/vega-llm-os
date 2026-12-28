@@ -1,0 +1,38 @@
+#!/bin/sh
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu
+export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/radeon_icd.json
+
+MODEL="${1:-/models/qwen4-quasar-q2kxl/Qwen4-35B-A3B-QUASAR-Q2_K_XL-00001-of-00002.gguf}"
+[ -f "$MODEL" ] || { echo "Model not found: $MODEL"; exit 1; }
+
+# Ensure NVMe queue tuned for random 4 KB n-gram lookups
+echo 0 > /sys/block/nvme0n1/queue/read_ahead_kb 2>/dev/null || true
+echo 2 > /sys/block/nvme0n1/queue/nomerges 2>/dev/null || true
+
+mkdir -p /models/prompt_cache /models/slots
+killall llama-server 2>/dev/null || true
+
+exec llama-server \
+  -m "$MODEL" \
+  --host 0.0.0.0 --port 8080 \
+  -ngl 99 \
+  -ncmoe 30 \
+  -t 8 -tb 16 \
+  -c 131072 \
+  -np 1 \
+  -fa on \
+  --cache-prompt \
+  --cache-ram 0 \
+  --cache-disk /models/prompt_cache \
+  --context-shift \
+  --webui \
+  --agent \
+  --allow-unauthenticated-tools \
+  --ui-mcp-proxy-allow-private-urls \
+  --slots \
+  --metrics \
+  --props \
+  --jinja \
+  --slot-save-path /models/slots \
+  > /tmp/llama-server.log 2>&1
