@@ -78,6 +78,9 @@ else
 fi
 chmod 600 "$HOSTKEY"
 
+# Ensure /usr/bin/sudo is owned by root:root with setuid bit (WSL initramfs builds own files as uid 1000)
+[ -f /usr/bin/sudo ] && chown 0:0 /usr/bin/sudo && chmod 4755 /usr/bin/sudo
+
 # Start Dropbear SSH (-w disables direct root login; use SSH_USER + sudo)
 /usr/sbin/dropbear -w -p "$SSH_PORT" -r "$HOSTKEY"
 echo "Dropbear SSH started on :$SSH_PORT (user=$SSH_USER, root login disabled)."
