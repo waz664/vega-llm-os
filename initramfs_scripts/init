@@ -114,7 +114,10 @@ if [ "${NVIDIA_DRIVER:-auto}" != "none" ] && [ -x /bin/load-nvidia ]; then
   fi
 fi
 
-# Start Telnet root shell (LAN only)
+# Start Dropbear SSH (user brian + sudo) and optional Telnet
+if [ "${ENABLE_SSH:-1}" = "1" ] && [ -x /bin/setup-ssh ]; then
+  /bin/setup-ssh >/tmp/ssh.log 2>&1 || true
+fi
 if [ "${ENABLE_TELNET:-1}" = "1" ]; then
   telnetd -l /bin/sh -p "${TELNET_PORT:-23}"
 fi

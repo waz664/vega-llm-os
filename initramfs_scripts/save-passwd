@@ -1,0 +1,13 @@
+#!/bin/sh
+# Persists /etc/shadow to /models/etc/shadow (remounting rw briefly if needed)
+WAS_RO=0
+if grep -q ' /models .*[,(]ro[,)]' /proc/mounts 2>/dev/null; then
+  WAS_RO=1
+  mount -o remount,rw /models || { echo "Failed to remount /models rw"; exit 1; }
+fi
+mkdir -p /models/etc
+cp /etc/shadow /models/etc/shadow
+chmod 600 /models/etc/shadow
+sync
+[ "$WAS_RO" = "1" ] && mount -o remount,ro /models 2>/dev/null || true
+echo "Saved /etc/shadow -> /models/etc/shadow (persists across reboots)."
