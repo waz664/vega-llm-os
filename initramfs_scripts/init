@@ -67,13 +67,26 @@ else
   NET_STATUS="NO ETHERNET INTERFACE DETECTED"
 fi
 
-# Apply AMD Vega 56 OverDrive tuning + dynamic quiet fan daemon (only if Vega 10 1002:687f is present)
+# Apply AMD GPU OverDrive tuning + dynamic quiet fan daemon (Vega 56 1002:687f or MI25/WX9100 1002:6861)
 GPU_STATUS="none"
 CARD=/sys/class/drm/card0/device
 if [ -d "$CARD" ]; then
   VEN=$(cat "$CARD/vendor" 2>/dev/null)
   DEV=$(cat "$CARD/device" 2>/dev/null)
-  if [ "${AMD_GPU_TUNE:-auto}" = "vega56" ] || { [ "${AMD_GPU_TUNE:-auto}" = "auto" ] && [ "$VEN" = "0x1002" ] && [ "$DEV" = "0x687f" ]; }; then
+  if [ "${AMD_GPU_TUNE:-auto}" = "mi25" ] || { [ "${AMD_GPU_TUNE:-auto}" = "auto" ] && [ "$VEN" = "0x1002" ] && [ "$DEV" = "0x6861" ]; }; then
+    [ "${MI25_SOFT_PPTABLE:-1}" = "1" ] && [ -x /bin/unlock-mi25-pptable ] && /bin/unlock-mi25-pptable "${MI25_POWER_CAP_W:-250}" >/dev/null 2>&1 || true
+    tune-vega compute >/dev/null 2>&1 || true
+    [ "${VEGA_FAN_DAEMON:-1}" = "1" ] && setsid /bin/vega-fan-daemon </dev/null >/dev/null 2>&1 &
+    if [ -f "$CARD/pp_od_clk_voltage" ]; then
+      echo "s 6 ${VEGA_SCLK_P6:-1440 1025}" > "$CARD/pp_od_clk_voltage" 2>/dev/null || true
+      echo "s 7 ${VEGA_SCLK_P7:-1500 1075}" > "$CARD/pp_od_clk_voltage" 2>/dev/null || true
+      echo "m 3 ${VEGA_MCLK_P3:-945 1000}"  > "$CARD/pp_od_clk_voltage" 2>/dev/null || true
+      echo "c"                              > "$CARD/pp_od_clk_voltage" 2>/dev/null || true
+      echo "6 7"                            > "$CARD/pp_dpm_sclk" 2>/dev/null || true
+      echo "3"                              > "$CARD/pp_dpm_mclk" 2>/dev/null || true
+    fi
+    GPU_STATUS="MI25/WX9100 tuned (P7 ${VEGA_SCLK_P7:-1500 1075}, HBM2 ${VEGA_MCLK_P3:-945 1000}, ${MI25_POWER_CAP_W:-250}W soft pp_table)"
+  elif [ "${AMD_GPU_TUNE:-auto}" = "vega56" ] || { [ "${AMD_GPU_TUNE:-auto}" = "auto" ] && [ "$VEN" = "0x1002" ] && [ "$DEV" = "0x687f" ]; }; then
     tune-vega compute >/dev/null 2>&1 || true
     tune-vega max-power >/dev/null 2>&1 || true
     [ "${VEGA_FAN_DAEMON:-1}" = "1" ] && setsid /bin/vega-fan-daemon </dev/null >/dev/null 2>&1 &

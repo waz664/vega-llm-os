@@ -50,7 +50,23 @@ A minimal, **single-file (`BOOTX64.EFI`)** x86_64 UEFI Linux 7.4 operating syste
 | **NVIDIA TITAN Xp** (open-source `nvdriver`, P8 idle) | 607 MHz / 405 MHz GDDR5X | 532.6 | 6.57 |
 | **NVIDIA TITAN Xp** (open-source `nvdriver` + **P0/Boost 3.0 patch**) | **1,911 MHz / 5,508 MHz GDDR5X** | **1,501.4** | **41.65** |
 
-### 3. Single-GPU Hybrid (HBM2 + DDR4-3200): `Qwen3.5-35B-A3B-UD-IQ4_XS.gguf` (16.28 GiB)
+### 3. Budget ~$150 Single-Card 16 GB HBM2 Showcase: **AMD Instinct MI25 (WX 9100 VBIOS)**
+*Tested on an Onda B250 mining board (Intel Core i5-6500, 8 GB DDR4, SATA SSD) booted off a single 123 MB `x86-64-v3` USB `BOOTX64.EFI` with zero out-of-tree drivers and only `75 MiB` RAM / `7 MiB` VRAM OS overhead (`16,360 / 16,368 MiB` HBM2 free!).*
+
+- **Soft `pp_table` unlock ([`unlock-mi25-pptable`](initramfs_scripts/unlock-mi25-pptable)):** Patches the WX 9100 PowerPlay table live in RAM (zero VBIOS flashing) from `170 W` → `250 W` cap (`1,500 MHz @ 1,075 mV` core / `945 MHz @ 1,000 mV` HBM2).
+- **PCIe Gen1 vs. Gen3 discovery:** Flipping the Onda B250 slot from `Gen1 x1` (`250 MB/s`) → `Gen3 x1` (`985 MB/s`) jumped generation by **+47%–55%**:
+
+| Model on **$150 MI25 (16 GB HBM2, `250 W` soft `pp_table`)** | `Gen1 x1` (`250 MB/s`) | **`Gen3 x1` (`985 MB/s`)** |
+| :--- | :---: | :---: |
+| **`Qwen4-35B-A3B-QUASAR-Q2_K_XL`** *(56.38B, 100% HBM2 `-ncmoe 0`)* | `462.2` pp512 / `28.29` tg64 | **`509.7` pp512 / `43.90` tg64** |
+| **`Nemotron-3.5-Bolt-E4B-Q4_K_M`** *(5.74 GiB, 100% HBM2)* | `1,012.5` pp512 / `39.22` tg128 | **`1,347.6` pp512 / `57.69` tg128** |
+
+- **Live `llama-server` (`Qwen4-35B-A3B-QUASAR-Q2_K_XL`, `128K` native `f16` KV, `16,090 / 16,368 MiB` HBM2):** **`39.63 tok/s`** real-world generation and **`377.2 tok/s`** prefill on a single ~$150 card!
+
+### 4. Single-GPU Dense 30B on 12 GB: **Meta `Muse-Glimmer-1.5-30B-UD-IQ2_XXS`** (`9.99 GiB`)
+- **NVIDIA TITAN Xp (`CUDA0` solo, `950 mV` undervolt cap, `128K` `q8_0` KV, `11,036 / 12,288 MiB` VRAM):** **`342.7 tok/s` `pp512`** | **`14.55 tok/s` `tg128`** (`13.7–14.0 tok/s` live).
+
+### 5. Single-GPU Hybrid (HBM2 + DDR4-3200): `Qwen3.5-35B-A3B-UD-IQ4_XS.gguf` (16.28 GiB)
 - **Vega 56 Solo (`-ncmoe 30 -t 8 -fa 1`):** `272.2 tok/s` `pp512` | `34.93 tok/s` `tg64` (`6,503 / 8,176 MiB` HBM2 VRAM).
 
 ---

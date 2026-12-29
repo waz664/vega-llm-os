@@ -96,12 +96,13 @@ done
 # Custom scripts & baked-in appliance config
 cp "$REPO_DIR/initramfs_scripts/init" "$ROOT/init"
 cp "$REPO_DIR/initramfs_scripts/tune-vega" "$ROOT/bin/tune-vega"
+cp "$REPO_DIR/initramfs_scripts/unlock-mi25-pptable" "$ROOT/bin/unlock-mi25-pptable"
 cp "$REPO_DIR/initramfs_scripts/vega-fan-daemon" "$ROOT/bin/vega-fan-daemon"
 cp "$REPO_DIR/initramfs_scripts/start-llama" "$ROOT/bin/start-llama"
 cp "$REPO_DIR/initramfs_scripts/load-nvidia" "$ROOT/bin/load-nvidia"
 cp "$REPO_DIR/initramfs_scripts/lspci" "$ROOT/bin/lspci"
 cp "$APPLIANCE_CONF" "$ROOT/etc/appliance.conf"
-chmod 755 "$ROOT/init" "$ROOT/bin/tune-vega" "$ROOT/bin/vega-fan-daemon" "$ROOT/bin/start-llama" "$ROOT/bin/load-nvidia" "$ROOT/bin/lspci"
+chmod 755 "$ROOT/init" "$ROOT/bin/tune-vega" "$ROOT/bin/unlock-mi25-pptable" "$ROOT/bin/vega-fan-daemon" "$ROOT/bin/start-llama" "$ROOT/bin/load-nvidia" "$ROOT/bin/lspci"
 
 cat > "$ROOT/etc/passwd" << 'EOF'
 root:x:0:0:root:/root:/bin/sh
