@@ -8,7 +8,7 @@ export LD_LIBRARY_PATH=/models/opt/dual/lib:/usr/lib/x86_64-linux-gnu:/lib/x86_6
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
 mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
-mkdir -p /dev/pts /dev/shm /run /tmp /models /boot/efi
+mkdir -p /dev/pts /dev/shm /run /var/run /tmp /models /boot/efi
 mount -t devpts devpts /dev/pts
 mount -t tmpfs tmpfs /dev/shm
 mount -t tmpfs tmpfs /run
@@ -35,9 +35,13 @@ elif [ -b /dev/nvme0n1 ]; then
   NVME_STATUS="/dev/nvme0n1 detected (unmounted)"
 fi
 
-# Runtime overrides (no kernel rebuild needed!)
-[ -f /boot/efi/appliance.conf ] && . /boot/efi/appliance.conf
-[ -f /models/appliance.conf ]   && . /models/appliance.conf
+# Runtime overrides (no kernel rebuild needed; strip any Windows CR endings)
+if [ -f /boot/efi/appliance.conf ]; then
+  tr -d '\r' < /boot/efi/appliance.conf > /tmp/efi_appliance.conf && . /tmp/efi_appliance.conf
+fi
+if [ -f /models/appliance.conf ]; then
+  tr -d '\r' < /models/appliance.conf > /tmp/models_appliance.conf && . /tmp/models_appliance.conf
+fi
 
 HOSTNAME="${HOSTNAME:-vega-llm}"
 hostname "$HOSTNAME"
@@ -115,8 +119,10 @@ if [ "${NVIDIA_DRIVER:-auto}" != "none" ] && [ -x /bin/load-nvidia ]; then
 fi
 
 # Start Dropbear SSH (user brian + sudo) and optional Telnet
+SSH_STATUS="disabled"
 if [ "${ENABLE_SSH:-1}" = "1" ] && [ -x /bin/setup-ssh ]; then
   /bin/setup-ssh >/tmp/ssh.log 2>&1 || true
+  SSH_STATUS=$(tail -n 1 /tmp/ssh.log 2>/dev/null)
 fi
 if [ "${ENABLE_TELNET:-1}" = "1" ]; then
   telnetd -l /bin/sh -p "${TELNET_PORT:-23}"
@@ -129,6 +135,8 @@ if [ "${LLAMA_AUTOSTART:-1}" = "1" ]; then
   LLAMA_STATUS="starting (${LLAMA_PROFILE:-auto}) -> :${LLAMA_PORT:-8080}"
 fi
 
+HWMON_LIST=$(for h in /sys/class/hwmon/hwmon*/name; do [ -f "$h" ] && cat "$h"; done | tr '\n' ' ')
+
 IP_ONLY="${NET_IP%%/*}"
 clear 2>/dev/null || true
 echo "================================================================"
@@ -140,11 +148,13 @@ echo "  Network: $NET_STATUS"
 echo "  NVMe:    $NVME_STATUS"
 echo "  AMD GPU: $GPU_STATUS"
 echo "  NV GPU:  $NV_STATUS"
+echo "  Hwmon:   ${HWMON_LIST:-none}"
+echo "  SSH:     $SSH_STATUS"
 echo "  LLM:     $LLAMA_STATUS"
-echo "  Remote:  telnet ${IP_ONLY:-192.168.128.8} (${TELNET_PORT:-23}) | http://${IP_ONLY:-192.168.128.8}:${LLAMA_PORT:-8080}"
+echo "  Remote:  ssh ${SSH_USER:-brian}@${IP_ONLY:-192.168.128.8} | http://${IP_ONLY:-192.168.128.8}:${LLAMA_PORT:-8080}"
 echo "================================================================"
 echo ""
 
 while true; do
-  setsid cttyhack /bin/sh -l
+  setsid cttyhack /bin/sh -l </dev/tty1 >/dev/tty1 2>&1
 done

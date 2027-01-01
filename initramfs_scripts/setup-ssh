@@ -2,13 +2,16 @@
 # Configures user 'brian' (with sudo group 27), persistent /etc/shadow & host key,
 # authorized_keys, and launches Dropbear SSH (root SSH login disabled via -w).
 
-[ -f /etc/appliance.conf ]      && . /etc/appliance.conf
-[ -f /tmp/usb_appliance.conf ]  && . /tmp/usb_appliance.conf
-[ -f /boot/efi/appliance.conf ] && . /boot/efi/appliance.conf
-[ -f /models/appliance.conf ]   && . /models/appliance.conf
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+for cf in /etc/appliance.conf /tmp/usb_appliance.conf /boot/efi/appliance.conf /models/appliance.conf; do
+  if [ -f "$cf" ]; then
+    tr -d '\r' < "$cf" > /tmp/_ssh_cf && . /tmp/_ssh_cf
+  fi
+done
+rm -f /tmp/_ssh_cf
 
-[ "${ENABLE_SSH:-1}" = "1" ] || exit 0
-[ -x /usr/sbin/dropbear ]    || { echo "dropbear not installed"; exit 0; }
+[ "${ENABLE_SSH:-1}" = "1" ] || { echo "SSH disabled (ENABLE_SSH=$ENABLE_SSH)"; exit 0; }
+[ -x /usr/sbin/dropbear ]    || { echo "dropbear not installed"; exit 1; }
 
 SSH_USER="${SSH_USER:-brian}"
 SSH_PORT="${SSH_PORT:-22}"
@@ -31,10 +34,10 @@ cat > /etc/shells << 'EOF'
 /bin/ash
 EOF
 
-# Restore persisted /etc/shadow if present, else initialize from SSH_PASS_HASH (or temp 'changeme')
-if [ -f /models/etc/shadow ]; then
+# Restore persisted /etc/shadow if present and non-empty, else initialize from SSH_PASS_HASH (or temp 'changeme')
+if [ -s /models/etc/shadow ]; then
   cp /models/etc/shadow /etc/shadow
-elif [ -f /boot/efi/etc/shadow ]; then
+elif [ -s /boot/efi/etc/shadow ]; then
   cp /boot/efi/etc/shadow /etc/shadow
 else
   # Default SHA-512 hash for temporary password 'changeme' if SSH_PASS_HASH not provided
@@ -51,7 +54,7 @@ chmod 600 /etc/shadow
 mkdir -p "/home/${SSH_USER}/.ssh"
 AUTH_SRC=""
 for cand in /models/etc/authorized_keys /boot/efi/authorized_keys /etc/authorized_keys; do
-  if [ -f "$cand" ]; then
+  if [ -s "$cand" ]; then
     AUTH_SRC="$cand"
     break
   fi
@@ -64,13 +67,15 @@ chmod 700 "/home/${SSH_USER}/.ssh"
 chown -R 1000:1000 "/home/${SSH_USER}"
 
 # Persistent Dropbear Ed25519 host key
-mkdir -p /etc/dropbear
+mkdir -p /etc/dropbear /var/run /run
 HOSTKEY=/etc/dropbear/dropbear_ed25519_host_key
-if [ -f /models/etc/dropbear_ed25519_host_key ]; then
+if [ -s /models/etc/dropbear_ed25519_host_key ]; then
   cp /models/etc/dropbear_ed25519_host_key "$HOSTKEY"
-elif [ -f /boot/efi/etc/dropbear_ed25519_host_key ]; then
+elif [ -s /boot/efi/etc/dropbear_ed25519_host_key ]; then
   cp /boot/efi/etc/dropbear_ed25519_host_key "$HOSTKEY"
-else
+fi
+if [ ! -s "$HOSTKEY" ]; then
+  rm -f "$HOSTKEY"
   dropbearkey -t ed25519 -f "$HOSTKEY" >/dev/null 2>&1
   if mkdir -p /models/etc 2>/dev/null && cp "$HOSTKEY" /models/etc/dropbear_ed25519_host_key 2>/dev/null; then
     chmod 600 /models/etc/dropbear_ed25519_host_key
@@ -82,5 +87,11 @@ chmod 600 "$HOSTKEY"
 [ -f /usr/bin/sudo ] && chown 0:0 /usr/bin/sudo && chmod 4755 /usr/bin/sudo
 
 # Start Dropbear SSH (-w disables direct root login; use SSH_USER + sudo)
-/usr/sbin/dropbear -w -p "$SSH_PORT" -r "$HOSTKEY"
+/usr/sbin/dropbear -w -p "$SSH_PORT" -r "$HOSTKEY" -P /run/dropbear.pid -E
+sleep 0.2
+if ! ps | grep -q '[d]ropbear'; then
+  echo "Primary dropbear launch failed; retrying with -R"
+  rm -f "$HOSTKEY"
+  /usr/sbin/dropbear -R -w -p "$SSH_PORT" -P /run/dropbear.pid -E
+fi
 echo "Dropbear SSH started on :$SSH_PORT (user=$SSH_USER, root login disabled)."
