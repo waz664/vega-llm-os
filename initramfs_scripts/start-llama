@@ -57,6 +57,7 @@ fi
 
 mkdir -p /models/prompt_cache /models/slots
 killall llama-server 2>/dev/null || true
+sleep 1
 
 # Build argument list cleanly
 set -- \
@@ -65,7 +66,7 @@ set -- \
   -ngl "${LLAMA_NGL:-99}" \
   -t "${LLAMA_THREADS:-8}" -tb "${LLAMA_THREADS_BATCH:-16}" \
   -c "${LLAMA_CTX:-131072}" \
-  -np 1 \
+  -np "${LLAMA_SLOTS:-1}" \
   -fa on \
   --cache-prompt \
   --cache-ram "${LLAMA_CACHE_RAM:-0}" \
@@ -76,6 +77,8 @@ set -- \
   --props \
   --jinja \
   --slot-save-path /models/slots
+
+[ "${LLAMA_KV_UNIFIED:-0}" = "1" ] && set -- "$@" -kvu
 
 [ -n "$LLAMA_DEV" ]     && set -- "$@" -dev "$LLAMA_DEV"
 [ -n "$LLAMA_TS" ]      && set -- "$@" -ts "$LLAMA_TS"
