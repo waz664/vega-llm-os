@@ -1,8 +1,41 @@
 #!/bin/sh
-# Auto-detect any NVIDIA GPU on PCIe, load open-source Rust nvidia_rs.ko, and bind /dev nodes.
-[ -f /etc/appliance.conf ]      && . /etc/appliance.conf
-[ -f /boot/efi/appliance.conf ] && . /boot/efi/appliance.conf
-[ -f /models/appliance.conf ]   && . /models/appliance.conf
+# Auto-detect NVIDIA GPUs on PCIe and load either:
+#   - NVIDIA_DRIVER=nv580 : proprietary 580.178.04 (nvidia.ko + nvidia-uvm.ko) for GP100 Tesla P100 CUDA
+#   - NVIDIA_DRIVER=auto  : open-source Rust nvidia_rs.ko (GP102 Titan Xp / 1080 Ti / GV100 / Turing+)
+
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+for cf in /etc/appliance.conf /tmp/usb_appliance.conf /boot/efi/appliance.conf /models/appliance.conf; do
+  if [ -f "$cf" ]; then
+    tr -d '\r' < "$cf" > /tmp/_nv_cf && . /tmp/_nv_cf
+  fi
+done
+rm -f /tmp/_nv_cf
+
+if [ "${NVIDIA_DRIVER:-auto}" = "nv580" ]; then
+  MODDIR="${NV580_MODDIR:-/models/opt/dual/modules}"
+  [ -f "$MODDIR/nvidia.ko" ] || { echo "nv580 modules not found in $MODDIR"; exit 1; }
+  lsmod 2>/dev/null | grep -q "^nvidia " || insmod "$MODDIR/nvidia.ko"
+  [ -f "$MODDIR/nvidia-uvm.ko" ] && { lsmod 2>/dev/null | grep -q "^nvidia_uvm " || insmod "$MODDIR/nvidia-uvm.ko"; }
+  sleep 1
+  mknod -m 666 /dev/nvidiactl c 195 255 2>/dev/null || true
+  mknod -m 666 /dev/nvidia0   c 195 0   2>/dev/null || true
+  mknod -m 666 /dev/nvidia1   c 195 1   2>/dev/null || true
+  UVM_MAJ=$(awk '$2=="nvidia-uvm"{print $1}' /proc/devices 2>/dev/null)
+  [ -n "$UVM_MAJ" ] && mknod -m 666 /dev/nvidia-uvm c "$UVM_MAJ" 0 2>/dev/null || true
+
+  SMI=/models/opt/dual/bin/nvidia-smi
+  if [ -x "$SMI" ]; then
+    export LD_LIBRARY_PATH=/models/opt/dual/lib:/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu
+    P100_IDX=$("$SMI" --query-gpu=index,name --format=csv,noheader 2>/dev/null | awk -F',' '/P100/{gsub(/ /,"",$1); print $1; exit}')
+    if [ -n "$P100_IDX" ]; then
+      "$SMI" -i "$P100_IDX" -pm 1 >/dev/null 2>&1 || true
+      "$SMI" -i "$P100_IDX" -pl "${P100_POWER_CAP_W:-180}" >/dev/null 2>&1 || true
+      "$SMI" -i "$P100_IDX" -ac 715,1328 >/dev/null 2>&1 || true
+    fi
+  fi
+  echo "NVIDIA 580.178.04 modules loaded cleanly."
+  exit 0
+fi
 
 KVER=$(uname -r)
 MOD="/lib/modules/$KVER/nvidia_rs.ko"
@@ -35,21 +68,30 @@ insmod "$MOD" $PARAMS "$@" || exit 1
 
 sleep 1
 
-if [ -c /dev/nvidia-rs-rmapi-ctl ] && [ -c /dev/nvidia-rs-rmapi-gpu0 ]; then
-  rm -f /dev/nvidiactl /dev/nvidia0 /dev/nvidia-uvm
-  touch /dev/nvidiactl /dev/nvidia0
-  mount --bind /dev/nvidia-rs-rmapi-ctl  /dev/nvidiactl
-  mount --bind /dev/nvidia-rs-rmapi-gpu0 /dev/nvidia0
+if [ -c /dev/nvidia-rs-rmapi-ctl ]; then
+  rm -f /dev/nvidiactl /dev/nvidia-uvm
+  touch /dev/nvidiactl
+  mount --bind /dev/nvidia-rs-rmapi-ctl /dev/nvidiactl
+  mkdir -p /dev/char
+  ln -sf /dev/nvidiactl /dev/char/195:255
+
+  for g in /dev/nvidia-rs-rmapi-gpu*; do
+    [ -c "$g" ] || continue
+    idx="${g##*gpu}"
+    rm -f "/dev/nvidia${idx}"
+    touch "/dev/nvidia${idx}"
+    mount --bind "$g" "/dev/nvidia${idx}"
+    ln -sf "/dev/nvidia${idx}" "/dev/char/195:${idx}"
+  done
+
   if [ -c /dev/nvidia-rs-uvm ]; then
     touch /dev/nvidia-uvm
     mount --bind /dev/nvidia-rs-uvm /dev/nvidia-uvm
   fi
-  mkdir -p /dev/char
-  ln -sf /dev/nvidiactl /dev/char/195:255
-  ln -sf /dev/nvidia0   /dev/char/195:0
+
   if [ -f /proc/driver/nvidia/params ]; then
     sed 's/ModifyDeviceFiles: 1/ModifyDeviceFiles: 0/' /proc/driver/nvidia/params > /tmp/nv_params
     mount --bind /tmp/nv_params /proc/driver/nvidia/params
   fi
-  echo "NVIDIA /dev/nvidiactl, /dev/nvidia0, /dev/nvidia-uvm bound cleanly."
+  echo "NVIDIA /dev/nvidiactl + /dev/nvidia* + /dev/nvidia-uvm bound cleanly."
 fi

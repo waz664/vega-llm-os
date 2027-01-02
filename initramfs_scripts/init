@@ -64,9 +64,10 @@ done
 
 if [ -n "$NIC" ]; then
   ip link set "$NIC" up
+  [ -n "${NET_MTU:-}" ] && ip link set "$NIC" mtu "$NET_MTU" 2>/dev/null || true
   ip addr add "${NET_IP:-192.168.128.8/24}" dev "$NIC"
   ip route add default via "${NET_GW:-192.168.128.1}" dev "$NIC"
-  NET_STATUS="$NIC UP -> ${NET_IP:-192.168.128.8/24} gw ${NET_GW:-192.168.128.1}"
+  NET_STATUS="$NIC UP -> ${NET_IP:-192.168.128.8/24} gw ${NET_GW:-192.168.128.1}${NET_MTU:+ (mtu $NET_MTU)}"
 else
   NET_STATUS="NO ETHERNET INTERFACE DETECTED"
 fi
@@ -78,9 +79,15 @@ if [ -d "$CARD" ]; then
   VEN=$(cat "$CARD/vendor" 2>/dev/null)
   DEV=$(cat "$CARD/device" 2>/dev/null)
   if [ "${AMD_GPU_TUNE:-auto}" = "mi25" ] || { [ "${AMD_GPU_TUNE:-auto}" = "auto" ] && [ "$VEN" = "0x1002" ] && [ "$DEV" = "0x6861" ]; }; then
-    [ "${MI25_SOFT_PPTABLE:-1}" = "1" ] && [ -x /bin/unlock-mi25-pptable ] && /bin/unlock-mi25-pptable "${MI25_POWER_CAP_W:-250}" >/dev/null 2>&1 || true
+    [ "${MI25_SOFT_PPTABLE:-1}" = "1" ] && [ -x /bin/unlock-mi25-pptable ] && /bin/unlock-mi25-pptable "${MI25_POWER_CAP_W:-200}" >/dev/null 2>&1 || true
     tune-vega compute >/dev/null 2>&1 || true
-    [ "${VEGA_FAN_DAEMON:-1}" = "1" ] && setsid /bin/vega-fan-daemon </dev/null >/dev/null 2>&1 &
+    if [ "${VEGA_FAN_DAEMON:-1}" = "1" ]; then
+      if [ -x /bin/mi25-fan-daemon ]; then
+        setsid /bin/mi25-fan-daemon </dev/null >/dev/null 2>&1 &
+      elif [ -x /bin/vega-fan-daemon ]; then
+        setsid /bin/vega-fan-daemon </dev/null >/dev/null 2>&1 &
+      fi
+    fi
     if [ -f "$CARD/pp_od_clk_voltage" ]; then
       echo "s 6 ${VEGA_SCLK_P6:-1440 1025}" > "$CARD/pp_od_clk_voltage" 2>/dev/null || true
       echo "s 7 ${VEGA_SCLK_P7:-1500 1075}" > "$CARD/pp_od_clk_voltage" 2>/dev/null || true
@@ -108,13 +115,16 @@ if [ -d "$CARD" ]; then
   fi
 fi
 
-# Auto-load open-source Rust nvidia_rs.ko if enabled and any NVIDIA GPU is on PCIe
+# Auto-load NVIDIA driver (open-source Rust nvidia_rs.ko or nv580 modules for GP100 P100)
 NV_STATUS="none"
 if [ "${NVIDIA_DRIVER:-auto}" != "none" ] && [ -x /bin/load-nvidia ]; then
   if /bin/load-nvidia >/tmp/nvidia-load.log 2>&1; then
-    if lsmod 2>/dev/null | grep -q nvidia_rs; then
+    if lsmod 2>/dev/null | grep -q "^nvidia "; then
+      NV_STATUS="nvidia.ko 580.178.04 loaded (CUDA + P100)"
+    elif lsmod 2>/dev/null | grep -q "^nvidia_rs "; then
       NV_STATUS="nvidia_rs.ko loaded (open-source Rust P0 + Boost 3.0)"
     fi
+    [ "${P100_FAN_DAEMON:-1}" = "1" ] && [ -x /bin/p100-fan-daemon ] && setsid /bin/p100-fan-daemon </dev/null >/dev/null 2>&1 &
   fi
 fi
 

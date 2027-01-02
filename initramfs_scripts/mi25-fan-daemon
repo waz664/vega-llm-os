@@ -1,0 +1,30 @@
+#!/bin/sh
+# Dynamic AMD Instinct MI25 / Vega 10 blower daemon driven by BOTH Edge (temp1)
+# and Junction/Hotspot (temp2) temperatures, allowing full 100% (255) under sustained prefill.
+
+H=""
+for d in /sys/class/hwmon/hwmon*; do
+  [ -f "$d/name" ] && [ "$(cat "$d/name" 2>/dev/null)" = "amdgpu" ] && H="$d" && break
+done
+[ -n "$H" ] || exit 0
+echo 1 > "$H/pwm1_enable" 2>/dev/null || true
+
+while true; do
+  E=$(( $(cat "$H/temp1_input" 2>/dev/null || echo 50000) / 1000 ))
+  J=$(( $(cat "$H/temp2_input" 2>/dev/null || echo 50000) / 1000 ))
+  if [ "$E" -ge 75 ] || [ "$J" -ge 92 ]; then
+    PWM=255
+  elif [ "$E" -ge 68 ] || [ "$J" -ge 84 ]; then
+    PWM=225
+  elif [ "$E" -ge 60 ] || [ "$J" -ge 74 ]; then
+    PWM=185
+  elif [ "$E" -ge 50 ] || [ "$J" -ge 62 ]; then
+    PWM=135
+  elif [ "$E" -ge 42 ] || [ "$J" -ge 50 ]; then
+    PWM=95
+  else
+    PWM=70
+  fi
+  echo "$PWM" > "$H/pwm1" 2>/dev/null || true
+  sleep 2
+done

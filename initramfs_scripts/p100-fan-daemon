@@ -1,0 +1,57 @@
+#!/bin/sh
+# Drives motherboard SuperIO PWM header (default pwm3 on IT8772E / NCT6775 / F71882FG)
+# from live NVIDIA Tesla P100 GPU temperature via nvidia-smi.
+# Fail-safe: holds pwm=128 (~50%) if nvidia-smi is unavailable.
+
+PWM_CH="${P100_PWM_CH:-pwm3}"
+SMI_BIN="/models/opt/dual/bin/nvidia-smi"
+SMI_LIB="/models/opt/dual/lib"
+
+HWMON=""
+for h in /sys/class/hwmon/hwmon*; do
+  [ -f "$h/name" ] || continue
+  case "$(cat "$h/name" 2>/dev/null)" in
+    it87*|nct67*|f718*)
+      if [ -f "$h/${PWM_CH}" ]; then
+        HWMON="$h"
+        break
+      fi
+      ;;
+  esac
+done
+
+[ -n "$HWMON" ] || exit 0
+echo 1 > "$HWMON/${PWM_CH}_enable" 2>/dev/null || true
+
+while true; do
+  TEMP=""
+  if [ -x "$SMI_BIN" ]; then
+    TEMP=$(LD_LIBRARY_PATH="$SMI_LIB:/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu" \
+      "$SMI_BIN" --query-gpu=name,temperature.gpu --format=csv,noheader,nounits 2>/dev/null \
+      | awk -F',' '/P100/{gsub(/ /,"",$2); print $2; exit}')
+  fi
+
+  case "$TEMP" in
+    ''|*[!0-9]*)
+      PWM=128
+      ;;
+    *)
+      if [ "$TEMP" -le 45 ]; then
+        PWM=55
+      elif [ "$TEMP" -le 55 ]; then
+        PWM=$((55 + (TEMP - 45) * 6))
+      elif [ "$TEMP" -le 65 ]; then
+        PWM=$((115 + (TEMP - 55) * 7))
+      elif [ "$TEMP" -le 75 ]; then
+        PWM=$((185 + (TEMP - 65) * 7))
+      else
+        PWM=255
+      fi
+      [ "$PWM" -gt 255 ] && PWM=255
+      [ "$PWM" -lt 50 ]  && PWM=50
+      ;;
+  esac
+
+  echo "$PWM" > "$HWMON/${PWM_CH}" 2>/dev/null || true
+  sleep 2
+done
